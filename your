@@ -1,0 +1,211 @@
+# Memory Management Lab Submission
+
+This repository now includes the lab source files under `src/`, compiled targets via the `Makefile`, and an Ubuntu helper script at `scripts/run_lab.sh`. Because the lab explicitly targets Ubuntu 22.04 and Linux `/proc` behavior, the machine-specific measurements and screenshots still need to be collected on an Ubuntu VM.
+
+## What To Run On Ubuntu
+
+```bash
+sudo apt update
+sudo apt install -y gcc build-essential linux-tools-common linux-tools-$(uname -r) sysstat strace
+cd OS-U3-BANANA
+chmod +x scripts/run_lab.sh
+./scripts/run_lab.sh
+```
+
+The script saves most outputs into `outputs/`. For Sections 3, 8, and 10, run the manual commands printed by the script because they need `sudo`, `vmstat`, or intentionally heavy memory pressure.
+
+## Written Answers
+
+### Q0.1
+
+If RAM is 2048 MB and the page size is 4096 bytes = 4 KB, then:
+
+- `2048 MB = 2048 * 1024 KB = 2,097,152 KB`
+- `Number of page frames = 2,097,152 KB / 4 KB = 524,288`
+
+So the system has `524,288` physical page frames.
+
+### Q1.1
+
+Expected order from lowest to highest:
+
+`Text < Rodata < Data < BSS < Heap << Stack`
+
+On a non-PIE binary, the text/rodata/data/bss regions should cluster near the low fixed executable area, the heap should sit above them, and the stack should be much higher in the address space. Replace this sentence with your exact six addresses from `outputs/section1_layout.txt`.
+
+### Q1.2
+
+`[heap]` should normally show `rw-p`.
+
+- `r` means readable.
+- `w` means writable.
+- `p` means private mapping.
+- It is not executable because data memory should not also be instruction memory.
+
+If the heap were executable, an attacker who injects or overwrites heap data could potentially run arbitrary code from that region. Keeping the heap non-executable is an important mitigation against code-injection attacks.
+
+### Q1.3
+
+With PIE enabled, addresses should vary between runs because the binary can be loaded at different base addresses. With `-no-pie`, the code and nearby static regions are much more stable across runs, although stack and heap randomness may still vary because of ASLR.
+
+ASLR is a security feature because it makes the location of code, stack, heap, and libraries harder to predict, which makes return-oriented programming and similar memory-corruption exploits less reliable.
+
+### Q2.1
+
+After `malloc(256 * MB)`, `VmSize` should jump by about 256 MB because the process reserved that much virtual address space, while `VmRSS` should increase only slightly or barely at all because the pages were not physically backed yet.
+
+One-sentence explanation: `VmSize` tracks reserved virtual memory, while `VmRSS` tracks resident physical memory, and demand paging delays physical allocation until each page is touched.
+
+### Q2.2
+
+The page-fault count should be roughly:
+
+`256 MB / 4 KB = 65,536`
+
+Your measured total may be a bit higher because the process also faults in code pages, libc pages, stack pages, page tables, and other runtime bookkeeping. Insert the exact `perf stat` value from `outputs/section2_perf.txt`.
+
+### Q2.3
+
+"Calling `malloc(256 * MB)` increases `VmSize` by about 256 MB, but RSS stays low until the pages are touched because demand paging does not allocate physical frames immediately."
+
+### Q3.1
+
+Before touching:
+
+- page 0: `present=0`
+- page 1: `present=0`
+- page 2: `present=0`
+
+After touching pages 0 and 1:
+
+- page 0: `present=1`
+- page 1: `present=1`
+- page 2: still `present=0`
+
+This matches Section 2 because pages become resident only on first access; untouched allocated pages remain only virtual reservations.
+
+### Q3.2
+
+Page 2 should not be present and should not have a meaningful PFN because it was allocated but never touched. That tells us the PTE exists in a not-present state until the first access causes the kernel to assign a physical frame.
+
+### Q3.3
+
+The PFNs may differ between runs because the kernel chooses whichever physical frames are free at that moment. Virtual allocation can look similar while physical frame assignment changes.
+
+### Q4.1
+
+The read-only scan should cause nearly zero faults because parent and child still share the same physical pages after `fork()`. No copying is required when the child only reads shared pages.
+
+### Q4.2
+
+The write pass should cause about:
+
+`128 MB / 4 KB = 32,768`
+
+faults, or close to it, because each dirtied page triggers one copy-on-write fault. Small differences can come from unrelated runtime faults or accounting noise. Replace this with your measured value from `outputs/section4_cow.txt`.
+
+### Q4.3
+
+If `fork()` performed an eager deep copy, it would need an extra 128 MB of physical memory immediately for that region alone. COW is crucial for the common `fork()`/`exec()` pattern because the child often replaces its whole address space right away, so copying everything up front would be wasted work and wasted RAM.
+
+### Q5.1
+
+`hello_static` is much larger than `hello_dynamic` because static linking bundles libc and other needed runtime code into the executable itself, while dynamic linking leaves those components in shared libraries loaded at runtime. Insert your exact file sizes from `outputs/section5_sizes.txt`.
+
+### Q5.2
+
+The multiple libc mappings usually mean:
+
+- `r--p`: read-only metadata or read-only data
+- `r-xp`: executable code segment
+- `rw-p`: writable data, such as relocated globals or runtime state
+
+They appear as separate mappings because different parts of the library need different permissions.
+
+### Q5.3
+
+The OS does not keep 50 separate copies of libc's read-only code pages if 50 processes use it; those pages can be shared in RAM. Writable libc data is different: each process gets its own private writable copy, because one process must not overwrite another process's global state.
+
+### Q6.1
+
+The program break should not move after `malloc(256 KB)` because glibc usually satisfies allocations at or above its mmap threshold using a separate anonymous `mmap()` region instead of extending the heap with `brk()`.
+
+### Q6.2
+
+The small allocations should correspond to `brk()` activity, while the large `malloc(256 KB)` should correspond to an `mmap()` call. glibc's default threshold is typically around `128 KB`, though it can vary or be tuned.
+
+### Q6.3
+
+Using only `brk()` would trap large freed regions inside the middle of the heap if later allocations still sit above them. `mmap()` avoids this by giving large allocations their own mappings, which can be returned independently with `munmap()` instead of waiting for the top of the heap to become free.
+
+### Q7.1
+
+There are 1024 total 4 KB blocks, and every other block is freed, so:
+
+- free blocks = `512`
+- total free memory = `512 * 4 KB = 2048 KB`
+- largest contiguous free run = less than `512 KB`, in fact just `4 KB` at a time in the checkerboard pattern
+
+The 512 KB request fails because the free memory exists only as scattered single-block holes rather than one large contiguous extent.
+
+### Q7.2
+
+Coalescing only works when two free chunks are adjacent. In a free-used-free-used checkerboard, every free block is separated from the next free block by a used block, so no two free blocks are neighbors and nothing can be merged.
+
+### Q7.3
+
+Paging removes external fragmentation for physical memory because virtual pages do not need contiguous physical frames. A process needing 128 pages can map those 128 virtual pages onto any 128 free physical frames anywhere in RAM.
+
+### Q8.1
+
+You should see `si` and/or `so` spike when memory pressure becomes high enough that the kernel starts evicting pages or reading them back. Use your `vmstat` screenshot to describe exactly when the spike happened on your VM.
+
+### Q8.2
+
+If `VmSwap` is nonzero, some pages from the process were moved to disk because the kernel needed physical frames for active memory demand and judged those pages as better eviction candidates than others.
+
+### Q8.3
+
+Databases care because a working set that fits in RAM can be served at memory speed, while swapped-out pages turn accesses into millisecond-scale disk stalls. That gap destroys latency and throughput, especially for random-access workloads.
+
+### Q9.1
+
+The 64 MB working set should be faster because the repeatedly accessed footprint is much smaller, which fits better in caches and the kernel's active page set. The 512 MB scan touches far more pages every iteration, creating more cache and memory pressure.
+
+### Q9.2
+
+The exact active/inactive counts depend on the machine, so use the `outputs/section9_meminfo_*.txt` files. Conceptually, repeatedly touched pages are more likely to remain or become active, while less frequently touched pages are more likely to stay inactive and become eviction candidates.
+
+### Q9.3
+
+Linux does not use true LRU because updating precise recency ordering on every memory access would be prohibitively expensive. The hardware-set accessed bit lets the kernel approximate recency cheaply with active/inactive lists and second-chance behavior.
+
+### Q10.1
+
+Throughput should stay reasonable below RAM pressure, then collapse once the working set and random-access pattern force heavy swapping. Compare your 75% and 130% measurements from the thrash run and state where the cliff began on your VM.
+
+### Q10.2
+
+Once thrashing starts, `si` and `so` should rise sharply and `wa` should also increase because the system spends much more time waiting on disk I/O rather than doing useful computation.
+
+### Q10.3
+
+The OOM killer terminates one or more processes when the kernel cannot satisfy memory demand safely and reclaim enough memory through normal means.
+
+`vm.swappiness` controls how aggressively Linux prefers swapping anonymous memory versus reclaiming page cache. Lower values bias toward avoiding swap until necessary, while higher values make the kernel more willing to swap sooner.
+
+## Screenshot Checklist
+
+Still needed on Ubuntu:
+
+1. Screenshot 0: `free -m`
+2. Screenshot 1: `./bin/layout`
+3. Screenshot 2: `./bin/demand`
+4. Screenshot 3: `sudo ./bin/pagemap`
+5. Screenshot 4: `./bin/cow`
+6. Screenshot 5: `ls -lh ./bin/hello_dynamic ./bin/hello_static` and `LD_DEBUG=libs ./bin/hello_dynamic`
+7. Screenshot 6: `./bin/alloc_trace` and `strace -e brk,mmap ./bin/alloc_trace`
+8. Screenshot 7: `./bin/fragment`
+9. Screenshot 8: `vmstat 1` during `./bin/swap_pressure`, plus final `VmRSS`/`VmSwap`
+10. Screenshot 9: `./bin/working_set 512 64 5` and `./bin/working_set 512 512 5`
+11. Screenshot 10: `./bin/thrash` plus `vmstat 1`
